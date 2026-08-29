@@ -57,6 +57,13 @@ local function head_sha()
   return nil
 end
 
+local last_mtime
+
+local function stamp()
+  local st = (vim.uv or vim.loop).fs_stat(M.session_path())
+  last_mtime = st and (st.mtime.sec * 1000000000 + st.mtime.nsec) or 0
+end
+
 local function empty()
   return { version = 1, root = project_root(), comments = {} }
 end
@@ -76,7 +83,19 @@ function M.load()
   else
     M.session = empty()
   end
+  stamp()
   return M.session
+end
+
+-- Another nvim instance in this repo may have written since we last looked.
+function M.reload_if_changed()
+  local st = (vim.uv or vim.loop).fs_stat(M.session_path())
+  local m = st and (st.mtime.sec * 1000000000 + st.mtime.nsec) or 0
+  if m ~= last_mtime then
+    M.load()
+    return true
+  end
+  return false
 end
 
 -- Hand-rolled: vim.json.encode has no pretty mode, an empty Lua table encodes as {}
@@ -124,6 +143,7 @@ function M.save()
   local f = assert(io.open(M.session_path(), 'w'))
   f:write(encode())
   f:close()
+  stamp()
 end
 
 function M.get(id)
@@ -133,6 +153,7 @@ function M.get(id)
 end
 
 function M.add(bufnr, srow, erow, body)
+  M.load()
   local next_id = 0
   for _, c in ipairs(M.session.comments) do next_id = math.max(next_id, c.id) end
   local c = {
@@ -152,6 +173,7 @@ function M.add(bufnr, srow, erow, body)
 end
 
 function M.remove(id)
+  M.load()
   for i, c in ipairs(M.session.comments) do
     if c.id == id then
       table.remove(M.session.comments, i)
@@ -162,6 +184,7 @@ function M.remove(id)
 end
 
 function M.set_status(id, status)
+  M.load()
   local c = M.get(id)
   if c then
     c.status = status
@@ -170,8 +193,11 @@ function M.set_status(id, status)
 end
 
 function M.clear()
+  M.load()
+  local n = #M.session.comments
   M.session = empty()
   M.save()
+  return n
 end
 
 return M

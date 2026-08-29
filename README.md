@@ -49,7 +49,16 @@ Requires neovim 0.10+ and git 2.31+.
 In the compose window: `C-s` saves, `q` cancels.
 
 Commands: `:ReviewComment` (accepts a range), `:ReviewList`, `:ReviewResolve`,
-`:ReviewDelete`, `:ReviewClear`, `:ReviewPath`.
+`:ReviewDelete`, `:ReviewPath`.
+
+## Clearing
+
+`:ReviewClear` deletes every comment in the current worktree. It tells you how many
+there are and asks first; `:ReviewClear!` skips the prompt. `<leader>rd` deletes just
+the one under the cursor.
+
+Comments persist across neovim restarts — they have to, or closing the editor to run an
+agent would throw them away. `:ReviewClear` is how a batch ends.
 
 To change the prefix, or turn the default keymaps off entirely:
 
@@ -80,5 +89,8 @@ has since edited the file can still find the code you meant.
 
 The plugin is the only writer. Nothing outside neovim modifies the session file.
 
-Comments live as long as the file does. They are not committed, not shared, and not
-synced anywhere.
+Comments are not committed, not shared, and not synced anywhere.
+
+Two neovim instances open on the same worktree share one session. Each reloads before
+writing, so they will not overwrite each other, and each picks up the other's comments
+when you switch buffers.

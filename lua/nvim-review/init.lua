@@ -85,7 +85,20 @@ function M.setup(opts)
   cmd('ReviewDelete', M.delete, {})
   cmd('ReviewResolve', M.toggle_resolved, {})
   cmd('ReviewList', M.list, {})
-  cmd('ReviewClear', function() store.clear(); render.render_all() end, {})
+  cmd('ReviewClear', function(a)
+    store.load()
+    local n = #store.session.comments
+    if n == 0 then
+      return vim.notify('nvim-review: no comments to clear')
+    end
+    local label = ('%d comment%s'):format(n, n == 1 and '' or 's')
+    if not a.bang and vim.fn.confirm('Delete all ' .. label .. '?', '&Yes\n&No', 2) ~= 1 then
+      return
+    end
+    store.clear()
+    render.render_all()
+    vim.notify('nvim-review: cleared ' .. label)
+  end, { bang = true, desc = 'Delete every comment in this worktree' })
   cmd('ReviewPath', function() vim.notify(store.session_path()) end, {})
 
   if opts.keymaps ~= false then
@@ -99,7 +112,10 @@ function M.setup(opts)
   local grp = vim.api.nvim_create_augroup('NvimReview', { clear = true })
   vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufEnter' }, {
     group = grp,
-    callback = function(a) render.render(a.buf) end,
+    callback = function(a)
+      store.reload_if_changed()
+      render.render(a.buf)
+    end,
   })
   vim.api.nvim_create_autocmd('BufWritePost', {
     group = grp,
