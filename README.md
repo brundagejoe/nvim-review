@@ -16,7 +16,8 @@ directory. The quoted line, included for single-line comments, lets it find the 
 line numbers shift. A selection becomes `@path:4-9`.
 
 Comments are typed but not submitted. They pile up in the prompt, separated by a blank
-line; press Enter in the agent pane when you're done. Nothing is stored anywhere else.
+line; press Enter in the agent pane when you're done. Notes from
+[hunk-rex](https://github.com/brundagejoe/hunk-rex) stack in the same prompt the same way.
 
 ## Install
 

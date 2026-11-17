@@ -7,7 +7,6 @@ local BINARIES = { claude = 'claude-code', codex = 'codex' }
 local MAX_SEGMENT = 500
 
 local target
-local staged = 0
 
 local function start(args)
   return vim.system(vim.list_extend({ 'rex' }, args), { text = true, timeout = 5000 })
@@ -35,7 +34,7 @@ local function detect(records, fg)
   if not fg then return nil end
   for _, r in ipairs(records or {}) do
     if r.effective_app and M.AGENTS[r.effective_app] and r.owner and r.owner.pid == fg.pid then
-      return { app = r.effective_app, state = r.state }
+      return { app = r.effective_app, state = r.state, status_at = r.updated_at }
     end
   end
   local names = { fg.argv0, fg.invoked_path and vim.fs.basename(fg.invoked_path), fg.name }
@@ -87,6 +86,7 @@ local function find(root)
         block = p.block.block_id,
         app = agent.app,
         state = agent.state,
+        status_at = agent.status_at,
         cwd = cwd,
         same_window = p.block.window_id == me.block.window_id,
         in_repo = cwd ~= nil and (within(cwd, root) or within(root, cwd)),
@@ -113,11 +113,10 @@ local function recheck()
   if not target then return nil end
   local agent = inspect_finish(inspect_start(target.block))
   if agent and agent.app == target.app then
-    if agent.state == 'working' and target.state ~= 'working' then staged = 0 end
-    target.state = agent.state
+    target.state, target.status_at = agent.state, agent.status_at
     return target
   end
-  target, staged = nil, 0
+  target = nil
 end
 
 -- Calls back with the pane to send to, or nil and an error. Nil with no error means cancelled.
@@ -137,7 +136,7 @@ function M.target(root, cb)
     return p.same_window == first.same_window and p.in_repo == first.in_repo
   end, panes)
   local function pick(p)
-    if p then target, staged = p, 0 end
+    if p then target = p end
     cb(p)
   end
   if #best == 1 then return pick(best[1]) end
@@ -163,18 +162,45 @@ local function segments(text)
   return out
 end
 
+-- Shared with hunk-rex so notes from either tool start on their own line. After
+-- typing into a pane, a tool records the agent's status timestamp there. If the
+-- status hasn't changed since, the prompt hasn't been submitted and still holds
+-- earlier notes.
+local function marker(pane)
+  local dir = (vim.env.XDG_STATE_HOME or (vim.env.HOME .. '/.local/state')) .. '/rex-review'
+  return dir, dir .. '/' .. pane.block:gsub('[^%w%-]', '_')
+end
+
+local function prompt_has_notes(pane)
+  local _, path = marker(pane)
+  local f = io.open(path, 'r')
+  if not f then return false end
+  local recorded = f:read('*a')
+  f:close()
+  return recorded == (pane.status_at or '')
+end
+
+local function remember_paste(pane)
+  local dir, path = marker(pane)
+  vim.fn.mkdir(dir, 'p')
+  local f = io.open(path, 'w')
+  if not f then return end
+  f:write(pane.status_at or '')
+  f:close()
+end
+
 -- Types text into the agent's prompt without submitting it.
 function M.stage(pane, text)
   if pane.state == 'blocked' then
     return false, M.AGENTS[pane.app] .. ' is waiting on you; answer it, then save again'
   end
   local data = {}
-  for _, s in ipairs(segments((staged > 0 and '\n\n' or '') .. text)) do
+  for _, s in ipairs(segments((prompt_has_notes(pane) and '\n\n' or '') .. text)) do
     data[#data + 1] = '\27[200~' .. s .. '\27[201~'
   end
   local r = vim.system({ 'rex', 'send', '-b', pane.block }, { stdin = table.concat(data), text = true }):wait()
   if r.code ~= 0 then return false, vim.trim(r.stderr or '') end
-  staged = staged + 1
+  remember_paste(pane)
   return true
 end
 
