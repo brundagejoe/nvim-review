@@ -1,13 +1,13 @@
-local store = require('nvim-review.store')
-local render = require('nvim-review.render')
+local rex = require('nvim-review.rex')
 
 local M = {}
 
-local function compose(title, initial, on_submit)
+local MAX_QUOTE = 120
+
+local function compose(title, on_submit)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].filetype = 'markdown'
   vim.bo[buf].bufhidden = 'wipe'
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, initial or { '' })
 
   local width = math.min(78, math.floor(vim.o.columns * 0.7))
   local win = vim.api.nvim_open_win(buf, true, {
@@ -17,18 +17,18 @@ local function compose(title, initial, on_submit)
     width = width,
     height = 8,
     border = 'rounded',
-    title = ' ' .. title .. '  ·  C-s save  ·  q cancel ',
+    title = ' ' .. title .. '  ·  C-s send  ·  q cancel ',
     style = 'minimal',
   })
 
   local function close()
+    vim.cmd('stopinsert')
     if vim.api.nvim_win_is_valid(win) then vim.api.nvim_win_close(win, true) end
   end
   local function submit()
-    local body = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
-    close()
-    body = body:gsub('^%s+', ''):gsub('%s+$', '')
-    if body ~= '' then on_submit(body) end
+    local body = vim.trim(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n'))
+    if body == '' then return close() end
+    on_submit(body, close)
   end
 
   vim.keymap.set({ 'n', 'i' }, '<C-s>', submit, { buffer = buf })
@@ -36,96 +36,60 @@ local function compose(title, initial, on_submit)
   vim.cmd('startinsert')
 end
 
+local function inline_code(text)
+  local t = vim.trim(text)
+  if vim.fn.strchars(t) > MAX_QUOTE then t = vim.fn.strcharpart(t, 0, MAX_QUOTE - 1) .. '…' end
+  return t:find('`', 1, true) and ('`` ' .. t .. ' ``') or ('`' .. t .. '`')
+end
+
+-- Claude resolves @ mentions from its own working directory.
+local function mention(path, cwd)
+  if cwd and path:sub(1, #cwd + 1) == cwd .. '/' then return path:sub(#cwd + 2) end
+  return path
+end
+
+local function format(c, cwd)
+  local single = c.line1 == c.line2
+  local head = ('@%s:%s'):format(mention(c.path, cwd), single and c.line1 or (c.line1 .. '-' .. c.line2))
+  if single and vim.trim(c.quote) ~= '' then head = head .. '  ' .. inline_code(c.quote) end
+  return head .. '\n' .. c.body
+end
+
+local function warn(msg)
+  vim.notify('nvim-review: ' .. msg, vim.log.levels.WARN)
+end
+
 function M.comment(line1, line2)
   local bufnr = vim.api.nvim_get_current_buf()
-  if vim.api.nvim_buf_get_name(bufnr) == '' then
-    return vim.notify('nvim-review: buffer has no file', vim.log.levels.WARN)
-  end
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == '' then return warn('buffer has no file') end
+
+  local path = (vim.uv or vim.loop).fs_realpath(name) or name
+  local root = vim.fs.root(path, '.git') or vim.fn.getcwd()
+  local quote = vim.api.nvim_buf_get_lines(bufnr, line1 - 1, line1, false)[1] or ''
   local n = line2 - line1 + 1
-  compose(('comment · %d line%s'):format(n, n == 1 and '' or 's'), nil, function(body)
-    store.add(bufnr, line1, line2, body)
-    render.render(bufnr)
+
+  compose(('comment · %d line%s'):format(n, n == 1 and '' or 's'), function(body, close)
+    rex.target(root, function(pane, err)
+      if not pane then
+        if err then warn(err) end
+        return
+      end
+      local c = { path = path, line1 = line1, line2 = line2, quote = quote, body = body }
+      local ok, send_err = rex.stage(pane, format(c, pane.cwd))
+      if not ok then return warn(send_err) end
+      close()
+    end)
   end)
-end
-
-function M.delete()
-  local c = render.at_cursor()
-  if not c then return vim.notify('nvim-review: no comment here', vim.log.levels.WARN) end
-  store.remove(c.id)
-  render.render(0)
-end
-
-function M.toggle_resolved()
-  local c = render.at_cursor()
-  if not c then return vim.notify('nvim-review: no comment here', vim.log.levels.WARN) end
-  store.set_status(c.id, c.status == 'resolved' and 'open' or 'resolved')
-  render.render(0)
-end
-
-function M.list()
-  local items = {}
-  for _, c in ipairs(store.session.comments) do
-    items[#items + 1] = {
-      filename = store.abspath(c.file),
-      lnum = c.start_line,
-      text = ('#%d %s%s'):format(c.id, c.status == 'resolved' and '[done] ' or '', (c.body:gsub('%s+', ' '))),
-    }
-  end
-  vim.fn.setqflist({}, ' ', { title = 'nvim-review', items = items })
-  vim.cmd('copen')
 end
 
 function M.setup(opts)
   opts = opts or {}
-  render.setup_highlights()
-  store.load()
-
-  local cmd = vim.api.nvim_create_user_command
-  cmd('ReviewComment', function(a) M.comment(a.line1, a.line2) end, { range = true })
-  cmd('ReviewDelete', M.delete, {})
-  cmd('ReviewResolve', M.toggle_resolved, {})
-  cmd('ReviewList', M.list, {})
-  cmd('ReviewClear', function(a)
-    store.load()
-    local n = #store.session.comments
-    if n == 0 then
-      return vim.notify('nvim-review: no comments to clear')
-    end
-    local label = ('%d comment%s'):format(n, n == 1 and '' or 's')
-    if not a.bang and vim.fn.confirm('Delete all ' .. label .. '?', '&Yes\n&No', 2) ~= 1 then
-      return
-    end
-    store.clear()
-    render.render_all()
-    vim.notify('nvim-review: cleared ' .. label)
-  end, { bang = true, desc = 'Delete every comment in this worktree' })
-  cmd('ReviewPath', function() vim.notify(store.session_path()) end, {})
-
+  vim.api.nvim_create_user_command('ReviewComment', function(a) M.comment(a.line1, a.line2) end, { range = true })
   if opts.keymaps ~= false then
-    local p = opts.prefix or '<leader>r'
-    vim.keymap.set({ 'n', 'x' }, p .. 'c', ':ReviewComment<CR>', { silent = true, desc = 'Review: comment' })
-    vim.keymap.set('n', p .. 'd', M.delete, { desc = 'Review: delete comment' })
-    vim.keymap.set('n', p .. 'x', M.toggle_resolved, { desc = 'Review: toggle resolved' })
-    vim.keymap.set('n', p .. 'l', M.list, { desc = 'Review: list comments' })
+    local key = (opts.prefix or '<leader>r') .. 'c'
+    vim.keymap.set({ 'n', 'x' }, key, ':ReviewComment<CR>', { silent = true, desc = 'Review: comment to agent' })
   end
-
-  local grp = vim.api.nvim_create_augroup('NvimReview', { clear = true })
-  vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufEnter' }, {
-    group = grp,
-    callback = function(a)
-      store.reload_if_changed()
-      render.render(a.buf)
-    end,
-  })
-  vim.api.nvim_create_autocmd('BufWritePost', {
-    group = grp,
-    callback = function(a)
-      render.sync(a.buf)
-      render.render(a.buf)
-    end,
-  })
-  vim.api.nvim_create_autocmd('ColorScheme', { group = grp, callback = render.setup_highlights })
-
 end
 
 return M

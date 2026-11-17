@@ -1,25 +1,22 @@
 # nvim-review
 
-Inline code comments in neovim, exported in a form agents can read.
+Comment on code in neovim and have the comment typed into the Claude Code or Codex pane
+next to you in Rex.
 
-Open a file, hit a key, write a comment. It renders inline and follows the code as you
-edit. An agent picks the whole set up with one command and does whatever you tell it to
-with them — review the changes, answer your questions, work through a list.
-
-Inspired by [hunk](https://github.com/modem-dev/hunk)'s review flow, but file-centric
-rather than diff-centric: annotate anywhere in the tree, not just inside a changeset.
+`<leader>rc` on a line or a visual selection opens a small compose window. `C-s` sends,
+`q` cancels. This appears in the agent's prompt:
 
 ```
-  export function amountDue(invoice: Invoice) {
-▌   if (invoice.status === 'paid') {
-▌     return invoice.total
-▌   }
-  ▌ #1
-  ▌ This branch ignores credits for paid invoices.
-  ▌ Intentional, or a bug we've been eating?
-    return invoice.total - invoice.credits
-  }
+@src/cart.ts:4  `if (coupon == "HALF") sum = sum / 2;`
+Use === here, and coupon codes should be case-insensitive
 ```
+
+The `@path:line` is a file mention the agent opens itself, relative to the agent's working
+directory. The quoted line, included for single-line comments, lets it find the spot after
+line numbers shift. A selection becomes `@path:4-9`.
+
+Comments are typed but not submitted. They pile up in the prompt, separated by a blank
+line; press Enter in the agent pane when you're done. Nothing is stored anywhere else.
 
 ## Install
 
@@ -29,68 +26,31 @@ lazy.nvim:
 { "brundagejoe/nvim-review", config = true }
 ```
 
-packer:
+Requires neovim 0.10+ and running inside Rex.
 
-```lua
-use { "brundagejoe/nvim-review", config = function() require("nvim-review").setup() end }
-```
-
-Requires neovim 0.10+ and git 2.31+.
-
-## Use
-
-| key | does |
-| --- | --- |
-| `<leader>rc` | comment on the current line, or the visual selection |
-| `<leader>rl` | list every comment in a quickfix window |
-| `<leader>rx` | toggle a comment resolved |
-| `<leader>rd` | delete the comment under the cursor |
-
-In the compose window: `C-s` saves, `q` cancels.
-
-Commands: `:ReviewComment` (accepts a range), `:ReviewList`, `:ReviewResolve`,
-`:ReviewDelete`, `:ReviewPath`.
-
-## Clearing
-
-`:ReviewClear` deletes every comment in the current worktree. It tells you how many
-there are and asks first; `:ReviewClear!` skips the prompt. `<leader>rd` deletes just
-the one under the cursor.
-
-Comments persist across neovim restarts — they have to, or closing the editor to run an
-agent would throw them away. `:ReviewClear` is how a batch ends.
-
-To change the prefix, or turn the default keymaps off entirely:
+To change the prefix, or turn the keymap off and use `:ReviewComment` (accepts a range):
 
 ```lua
 require("nvim-review").setup({ prefix = "<leader>c" })
 require("nvim-review").setup({ keymaps = false })
 ```
 
-## Handing comments to an agent
+## Finding the agent pane
 
-Comments live in a JSON file inside the git dir, so they are per-worktree, invisible to
-`git status`, and cleaned up with the worktree. An agent reads all of them with:
+Neovim inherits `REX_SESSION` and `REX_BLOCK` from the pane it runs in. The plugin lists
+the other panes in that session and asks Rex about each one:
 
-```bash
-cat "$(git rev-parse --path-format=absolute --git-path nvim-review.json)"
-```
+1. `rex block call -b <pane> program_status` — Claude Code reports itself as `claude-code`.
+   A record only counts if the process that sent it is still the pane's foreground process.
+2. Otherwise `rex block call -b <pane> process` — a foreground `claude` or `codex` counts.
 
-`skills/nvim-review/SKILL.md` is a ready-made Claude Code skill that does this. Copy it
-into `.claude/skills/` in your project, or point your own tooling at the file.
+Panes in the same tab win, then panes whose working directory is in this repo. If that
+still leaves a tie, it asks once and remembers. The choice is re-checked before every
+send, so a closed or replaced agent is never typed into.
 
-The format is documented in [SCHEMA.md](SCHEMA.md) and is meant to be built on — the
-plugin is plumbing, the interesting part is what you write on top of it.
+If the agent is showing a permission or question prompt, the comment is not sent, since
+typed text could pick an option. The compose window stays open; answer the agent, then
+`C-s` again.
 
-Each comment carries the source lines as they were when you wrote it, so an agent that
-has since edited the file can still find the code you meant.
-
-## Scope
-
-The plugin is the only writer. Nothing outside neovim modifies the session file.
-
-Comments are not committed, not shared, and not synced anywhere.
-
-Two neovim instances open on the same worktree share one session. Each reloads before
-writing, so they will not overwrite each other, and each picks up the other's comments
-when you switch buffers.
+Comments are sent as bracketed pastes of at most one line break and 500 characters each,
+because Claude Code hides larger pastes behind a `[Pasted text #1]` placeholder.
