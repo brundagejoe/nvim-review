@@ -63,7 +63,7 @@ end
 -- Agent panes in this Rex session, nearest first: same tab, then working in the repo.
 local function find(root)
   local me_job = start({ 'block', 'inspect', vim.env.REX_BLOCK, '--json' })
-  local ls_job = start({ 'block', 'ls', '-s', vim.env.REX_SESSION, '--json', '--short=false' })
+  local ls_job = start({ 'block', 'ls', '-s', vim.env.REX_SESSION or vim.env.REX_BLOCK, '--json', '--short=false' })
   local me, err = json(me_job)
   if not me then return nil, err end
   local ls, ls_err = json(ls_job)
@@ -121,7 +121,7 @@ end
 
 -- Calls back with the pane to send to, or nil and an error. Nil with no error means cancelled.
 function M.target(root, cb)
-  if not vim.env.REX_SESSION or not vim.env.REX_BLOCK then
+  if not vim.env.REX_BLOCK then
     return cb(nil, 'not running inside Rex')
   end
   local pane = recheck()

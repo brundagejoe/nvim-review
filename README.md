@@ -38,8 +38,8 @@ require("nvim-review").setup({ keymaps = false })
 
 ## Finding the agent pane
 
-Neovim inherits `REX_SESSION` and `REX_BLOCK` from the pane it runs in. The plugin lists
-the other panes in that session and asks Rex about each one:
+Neovim inherits `REX_BLOCK` from the pane it runs in. The plugin lists the other panes
+in the session containing that block (or `REX_SESSION`, if set) and asks Rex about each one:
 
 1. `rex block call -b <pane> program_status` — Claude Code reports itself as `claude-code`.
    A record only counts if the process that sent it is still the pane's foreground process.
